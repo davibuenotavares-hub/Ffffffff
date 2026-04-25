@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Jeffrey's Shift - Mapa Expandido</title>
+    <style>
+        * { box-sizing: border-box; touch-action: none; user-select: none; }
+        body { margin: 0; background: #000; color: #fff; font-family: 'Courier New', monospace; overflow: hidden; }
+        #game-view { position: relative; width: 100vw; height: 55vh; overflow: hidden; background: #2a3452; border-bottom: 4px solid #222; }
+        canvas { position: absolute; }
+        #hud { position: absolute; top: 10px; left: 10px; z-index: 50; text-shadow: 2px 2px #000; font-size: 14px; }
+        #minimap { position: absolute; top: 10px; right: 10px; width: 90px; height: 120px; border: 1px solid #fff; background: rgba(0,0,0,0.8); z-index: 50; }
+        
+        /* Controles */
+        #controls { height: 45vh; background: #111; display: grid; grid-template-columns: 1fr 1.2fr; padding: 10px; gap: 10px; }
+        .action-group { display: grid; grid-template-rows: 1fr 1fr; gap: 10px; }
+        .move-group { display: grid; grid-template-areas: ". up ." "left down right"; gap: 8px; }
+        .btn { background: #222; border: 2px solid #444; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-weight: bold; box-shadow: 0 4px #000; color: white; }
+        .btn:active { background: #444; transform: translateY(2px); box-shadow: 0 2px #000; }
+        .btn-e { background: #4b3621; border-color: #ffd700; color: #ffd700; }
+        .btn-f { background: #1a3a5a; border-color: #4682b4; color: #add8e6; }
+        .up { grid-area: up; } .down { grid-area: down; } .left { grid-area: left; } .right { grid-area: right; }
+
+        #game-over { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #000; display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 1000; }
+        #qte-wrap { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 200px; height: 35px; border: 3px solid #fff; background: #000; display: none; z-index: 100; }
+        #qte-bar { position: absolute; left: 0; width: 12px; height: 100%; background: #fff; }
+        #qte-zone { position: absolute; left: 70px; width: 60px; height: 100%; background: #0f0; opacity: 0.5; }
+
+        #book { position: fixed; top: 10%; left: 10%; width: 80%; height: 50%; background: #fdf5e6; border: 8px solid #8b4513; color: #222; display: none; z-index: 200; padding: 20px; border-radius: 5px; }
+        #dialog { position: absolute; bottom: 5px; left: 5%; width: 90%; background: rgba(0,0,0,0.9); border: 2px solid #fff; padding: 8px; display: none; z-index: 60; }
+    </style>
+</head>
+<body>
+
+<div id="game-view">
+    <canvas id="gameCanvas"></canvas>
+    <div id="hud">NOITE 1 | <span id="timer">01:20</span> | DIÁRIOS: <span id="d-count">0</span>/3</div>
+    <canvas id="minimap" width="90" height="120"></canvas>
+    <div id="qte-wrap"><div id="qte-zone"></div><div id="qte-bar"></div></div>
+    <div id="dialog"><b id="speaker"></b>: <span id="msg"></span></div>
+    
+    <div id="game-over">
+        <h1 style="color: red;">VOCÊ FOI PEGO!</h1>
+        <button class="btn btn-e" style="padding: 20px;" onclick="location.reload()">TENTAR NOVAMENTE</button>
+    </div>
+
+    <div id="book" onclick="this.style.display='none'">
+        <h3 id="b-title">Diário de William</h3>
+        <p id="b-text" style="line-height: 1.4;"></p>
+        <p style="font-size: 10px; margin-top: 10px;">(Toque para fechar)</p>
+    </div>
+</div>
+
+<div id="controls">
+    <div class="action-group">
+        <div class="btn btn-e" onclick="interact()">INTERAGIR</div>
+        <div class="btn btn-f" onclick="toggleFlash()">LANTERNA</div>
+    </div>
+    <div class="move-group">
+        <div class="btn up" onclick="handleMove('up')">UP</div>
+        <div class="btn left" onclick="handleMove('left')">LEFT</div>
+        <div class="btn down" onclick="handleMove('down')">DOWN</div>
+        <div class="btn right" onclick="handleMove('right')">RIGHT</div>
+    </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const mCtx = document.getElementById('minimap').getContext('2d');
+
+// MAPA AMPLIADO
+const W = 1000, H = 1200;
+canvas.width = W; canvas.height = H;
+
+let player = { x: 500, y: 1100, w: 25, h: 25, hide: false, flash: true, speed: 22, alive: true };
+let gameTime = 80, diariesCollected = 0, qteActive = false, qtePos = 0, qteDir = 5;
+
+// Estrutura do Mapa
+const walls = [
+    {x: 0, y: 0, w: 1000, h: 50}, // Parede Topo
+    {x: 0, y: 0, w: 50, h: 1200}, // Parede Esquerda
+    {x: 950, y: 0, w: 50, h: 1200}, // Parede Direita
+    {x: 0, y: 1150, w: 1000, h: 50}, // Parede Baixo
+    // Divisórias e Salas
+    {x: 50, y: 300, w: 300, h: 40}, 
+    {x: 650, y: 300, w: 300, h: 40},
+    {x: 450, y: 500, w: 100, h: 300}, // Pilar central
+    {x: 700, y: 700, w: 250, h: 40}, // Escritório
+    {x: 700, y: 700, w: 40, h: 300}  // Parede Escritório
+];
+
+const props = [
+    {x: 100, y: 100, type: 'lixo', msg: "O Ivan... Michael não deveria ter feito aquilo. Elizabeth também se foi. Meus projetos de Remnant são tudo o que resta."},
+    {x: 850, y: 800, type: 'lixo', msg: "Eles confiam no Spring Bonnie. É fácil levá-los para a sala dos fundos. Jeffrey não faz ideia do que aconteceu aqui."},
+    {x: 100, y: 1000, type: 'lixo', msg: "A chave da cozinha está escondida... Noite 5 é o fim. Golden Freddy aguarda a purificação."},
+    {x: 400, y: 400, type: 'hide', col: 'white'},
+    {x: 200, y: 600, type: 'hide', col: 'pink'},
+    {x: 800, y: 200, type: 'hide', col: '#a06d92'},
+    {x: 500, y: 900, type: 'hide', col: 'white'},
+    {x: 750, y: 900, type: 'hide', col: 'white'}
+];
+
+// SPAWN DOS ANIMATRONICS LONGE (No topo do mapa)
+let anims = [
+    {id:'Freddy', x:500, y:150, col:'#4b3621', s:0.75, range: 250},
+    {id:'Bonnie', x:150, y:100, col:'#4b0082', s:1.1, angle:0, range: 300},
+    {id:'Chica', x:850, y:100, col:'#ffff00', s:0.9, range: 280}
+];
+
+function checkCol(nx, ny) {
+    for(let w of walls) if(nx < w.x+w.w && nx+25 > w.x && ny < w.y+w.h && ny+25 > w.y) return true;
+    return false;
+}
+
+function updateAI() {
+    if(!player.alive) return;
+    anims.forEach(a => {
+        let dist = Math.hypot(player.x - a.x, player.y - a.y);
+        let nx = a.x, ny = a.y;
+        
+        if(!player.hide && dist < a.range) {
+            nx += (player.x - a.x) / dist * a.s;
+            ny += (player.y - a.y) / dist * a.s;
+        } else {
+            nx += (Math.random() - 0.5) * 4;
+            ny += (Math.random() - 0.5) * 4;
+        }
+
+        if(!checkCol(nx, ny)) { a.x = nx; a.y = ny; }
+        if(a.id === 'Bonnie') a.angle += 0.04;
+        if(dist < 25 && !player.hide) gameOver();
+    });
+}
+
+function draw() {
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0,0,W,H);
+    
+    // Câmera segue Jeffrey no mapa grande
+    let camX = Math.max(0, Math.min(player.x - window.innerWidth/2, W - window.innerWidth));
+    let camY = Math.max(0, Math.min(player.y - (window.innerHeight*0.55)/2, H - (window.innerHeight*0.55)));
+    ctx.translate(-camX, -camY);
+
+    // Chão
+    ctx.fillStyle = "#2a3452"; ctx.fillRect(0,0,W,H);
+    
+    walls.forEach(w => {
+        ctx.fillStyle = "#000"; ctx.fillRect(w.x, w.y, w.w, w.h);
+        ctx.strokeStyle = "#444"; ctx.lineWidth = 2; ctx.strokeRect(w.x+2, w.y+2, w.w-4, w.h-4);
+    });
+
+    props.forEach(p => {
+        ctx.fillStyle = p.col || "#777"; ctx.fillRect(p.x, p.y, 45, 45);
+        ctx.strokeStyle = "#fff"; ctx.strokeRect(p.x, p.y, 45, 45);
+    });
+
+    anims.forEach(a => {
+        if(a.id === 'Bonnie') {
+            ctx.fillStyle = "rgba(255,0,0,0.15)";
+            ctx.beginPath(); ctx.moveTo(a.x, a.y);
+            ctx.arc(a.x, a.y, 130, a.angle-0.4, a.angle+0.4); ctx.fill();
+        }
+        ctx.fillStyle = a.col; ctx.beginPath(); ctx.arc(a.x, a.y, 18, 0, 7); ctx.fill();
+    });
+
+    if(!player.hide && player.alive) {
+        ctx.fillStyle = "cyan"; ctx.fillRect(player.x, player.y, player.w, player.h);
+        if(player.flash) {
+            ctx.fillStyle = "rgba(255,255,200,0.1)";
+            ctx.beginPath(); ctx.arc(player.x+12, player.y+12, 120, 0, 7); ctx.fill();
+        }
+    }
+
+    if(qteActive) {
+        qtePos += qteDir;
+        if(qtePos > 185 || qtePos < 0) qteDir *= -1;
+        document.getElementById('qte-bar').style.left = qtePos + 'px';
+    }
+
+    updateAI();
+    drawMinimap();
+    requestAnimationFrame(draw);
+}
+
+function drawMinimap() {
+    mCtx.fillStyle = "#000"; mCtx.fillRect(0,0,90,120);
+    mCtx.fillStyle = "cyan"; mCtx.fillRect(player.x/11, player.y/10, 4, 4);
+    anims.forEach(a => { mCtx.fillStyle = "red"; mCtx.fillRect(a.x/11, a.y/10, 3, 3); });
+}
+
+function handleMove(d) {
+    if(!player.alive || qteActive) return;
+    if(player.hide && d === 'down') { player.hide = false; say("Jeffrey", "Saindo..."); return; }
+    if(player.hide) return;
+
+    let nx = player.x, ny = player.y;
+    if(d==='up') ny -= player.speed; if(d==='down') ny += player.speed;
+    if(d==='left') nx -= player.speed; if(d==='right') nx += player.speed;
+
+    if(!checkCol(nx, ny) && nx >= 0 && nx <= W-25 && ny >= 0 && ny <= H-25) {
+        player.x = nx; player.y = ny;
+    }
+}
+
+function interact() {
+    if(qteActive) {
+        if(qtePos >= 70 && qtePos <= 130) {
+            player.hide = true; say("Jeffrey", "Escondido...");
+        } else {
+            say("Jeffrey", "Fiz muito barulho!");
+        }
+        qteActive = false; document.getElementById('qte-wrap').style.display = 'none';
+        return;
+    }
+
+    props.forEach(p => {
+        if(Math.hypot(player.x - p.x, player.y - p.y) < 60) {
+            if(p.type === 'lixo') {
+                diariesCollected++;
+                document.getElementById('d-count').innerText = diariesCollected;
+                document.getElementById('book').style.display = 'block';
+                document.getElementById('b-text').innerText = p.msg;
+            } else {
+                qteActive = true; qtePos = 0;
+                document.getElementById('qte-wrap').style.display = 'block';
+            }
+        }
+    });
+}
+
+function gameOver() {
+    player.alive = false;
+    document.getElementById('game-over').style.display = 'flex';
+}
+
+function say(spk, m) {
+    document.getElementById('dialog').style.display = 'block';
+    document.getElementById('speaker').innerText = spk;
+    document.getElementById('msg').innerText = m;
+    setTimeout(() => document.getElementById('dialog').style.display = 'none', 3000);
+}
+
+function toggleFlash() { player.flash = !player.flash; }
+
+setInterval(() => {
+    if(gameTime > 0 && player.alive) {
+        gameTime--;
+        document.getElementById('timer').innerText = `00:${gameTime < 10 ? '0' : ''}${gameTime}`;
+    }
+}, 1000);
+
+draw();
+say("Jeffrey", "...caramba, esse lugar é enorme.");
+</script>
+</body>
+</html>
